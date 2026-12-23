@@ -211,6 +211,61 @@ body{
   border:none; border-radius:100px; padding:7px 16px;
   font-family:inherit; font-size:12px; font-weight:700; cursor:pointer;
 }
+
+/* ---- 待確認清單（沒有座標、不能畫成圖釘的影片，點清單按鈕看） ---- */
+.chip.pending-chip{background:rgba(196,69,28,0.18); border-color:var(--vermillion);}
+#pending-scrim{
+  position:absolute; inset:0; z-index:600;
+  background:rgba(31,42,68,0.28);
+  opacity:0; pointer-events:none;
+  transition:opacity 0.25s ease;
+}
+#pending-scrim.show{opacity:1; pointer-events:auto;}
+#pending-sheet{
+  position:absolute; left:0; right:0; bottom:0; z-index:700;
+  background:var(--paper);
+  border-top:1px solid var(--line);
+  border-radius:20px 20px 0 0;
+  box-shadow:0 -8px 24px rgba(31,42,68,0.22);
+  transform:translateY(105%);
+  transition:transform 0.32s cubic-bezier(.32,.72,0,1);
+  max-height:82vh;
+  display:flex; flex-direction:column;
+  padding-bottom:env(safe-area-inset-bottom);
+}
+#pending-sheet.show{transform:translateY(0);}
+#pending-sheet .grabber{
+  width:36px; height:4px; border-radius:4px; background:var(--line);
+  margin:10px auto 4px; cursor:pointer; flex:0 0 auto;
+}
+#pending-body{padding:4px 22px 24px; overflow-y:auto;}
+#pending-head{display:flex; align-items:baseline; justify-content:space-between; margin-top:4px;}
+#pending-title{
+  font-family:'Shippori Mincho', serif; font-weight:700; font-size:19px;
+}
+#pending-count{font-size:12px; color:var(--moss); font-weight:700;}
+#pending-hint{
+  font-size:12.5px; color:#5b5748; line-height:1.6;
+  background:var(--paper-2); border-radius:12px; padding:10px 12px;
+  margin:10px 0 14px; border:1px solid var(--line);
+}
+.pend-item{
+  background:#fff; border:1px solid var(--line); border-radius:14px;
+  padding:12px 14px; margin-bottom:10px;
+}
+.pend-ts{font-size:11px; color:#8a8473; margin-bottom:4px;}
+.pend-link{
+  display:inline-block; font-size:13px; font-weight:700; color:var(--vermillion);
+  text-decoration:none; margin-bottom:8px;
+}
+.pend-memo{
+  display:block; width:100%; min-height:48px; resize:vertical;
+  font-family:'Zen Kaku Gothic New', sans-serif; font-size:16px; line-height:1.5;
+  color:var(--ink); background:var(--paper-2); border:1px solid var(--line);
+  border-radius:10px; padding:8px 10px; outline:none;
+}
+.pend-memo:focus{border-color:var(--ink); background:#fff;}
+.pend-sync{font-size:11px; color:#8a8473; margin-top:4px; min-height:14px;}
 </style>
 </head>
 <body>
@@ -246,6 +301,20 @@ body{
   </div>
 </div>
 
+<div id="pending-scrim"></div>
+<div id="pending-sheet">
+  <div class="grabber"></div>
+  <div id="pending-body">
+    <div id="pending-head">
+      <div id="pending-title">📋 待確認清單</div>
+      <div id="pending-count"></div>
+    </div>
+    <div id="pending-hint">這些是抓得到貼文、但還查不到確切店名/地址的影片。點連結打開原始貼文確認後，
+      把店名或地址寫進下面欄位（會自動存檔），之後跟我說一聲，我會幫你查座標、補進地圖。</div>
+    <div id="pending-list"></div>
+  </div>
+</div>
+
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
 /* ============================================================
@@ -263,6 +332,11 @@ body{
 const SYNC_ENDPOINT = {
   url: 'https://script.google.com/macros/s/AKfycbyKrqu3H5vKUM8tR0Nv6Da9pBHW6hMff_zQt1C0eEcTDG4Fnt6KRUlR1wIWEtctzXIo/exec',
   key: 'r2m-note-7Kq3vX9p'   // 只能改收藏／我的說明兩欄的公開金鑰（見 apps-script/setmeta.gs）
+};
+/* 「待確認」清單：跟上面一樣是只能做一件限定事的公開金鑰，見 apps-script/pending.gs */
+const PENDING_ENDPOINT = {
+  url: SYNC_ENDPOINT.url,
+  key: 'r2m-pending-4hT8mZqL'
 };
 const MAPS = {
   lolo: { title:'臉書美食地圖', center:[33.60, 130.45], csv:'https://docs.google.com/spreadsheets/d/e/2PACX-1vQi4beiBychHbMEZRHcu1Sd0_n77o6UXQ1_s81carfdzJD-fwGYO9wmJXXQr55s-k1kfn4v5m5XywP6/pub?gid=46533551&single=true&output=csv', sync:SYNC_ENDPOINT },
@@ -663,13 +737,75 @@ function renderChips(){
   const cats = ["全部", FAV_CHIP, ...DATA.map(g => g.category)];
   chipsEl.innerHTML = cats.map(c =>
     `<div class="chip${c===activeCat?' active':''}" data-cat="${c}"><span class="dot"></span>${c}</div>`
-  ).join('');
-  chipsEl.querySelectorAll('.chip').forEach(el => {
+  ).join('') + `<div class="chip pending-chip" id="pending-chip">📋 待確認</div>`;
+  chipsEl.querySelectorAll('.chip[data-cat]').forEach(el => {
     el.addEventListener('click', () => {
       activeCat = el.dataset.cat;
       renderChips();
       applyFilter();
     });
+  });
+  document.getElementById('pending-chip').addEventListener('click', openPending);
+}
+
+/* ============================================================
+   待確認清單：caption 抓得到但查不到確切店名/地址的影片，沒有座標畫不成圖釘，
+   改用這個清單讓人補店名/地址，之後再請 Claude 查座標補進地圖（見 apps-script/pending.gs）
+   ============================================================ */
+let pendingLoaded = false;
+async function openPending(){
+  document.getElementById('pending-sheet').classList.add('show');
+  document.getElementById('pending-scrim').classList.add('show');
+  statusEl.classList.add('hide');
+  if (pendingLoaded) return;
+  pendingLoaded = true;
+  const listEl = document.getElementById('pending-list');
+  listEl.textContent = '讀取中…';
+  try {
+    const qs = new URLSearchParams({ action:'pending', key: PENDING_ENDPOINT.key });
+    if (SYNC && SYNC.who) qs.set('who', SYNC.who);
+    const items = JSON.parse(await (await fetch(PENDING_ENDPOINT.url + '?' + qs)).text());
+    renderPendingList(Array.isArray(items) ? items : []);
+  } catch (err) {
+    listEl.textContent = '讀不到清單，請稍後再試。';
+    pendingLoaded = false;
+  }
+}
+function closePending(){
+  document.getElementById('pending-sheet').classList.remove('show');
+  document.getElementById('pending-scrim').classList.remove('show');
+}
+document.getElementById('pending-scrim').addEventListener('click', closePending);
+document.getElementById('pending-sheet').querySelector('.grabber').addEventListener('click', closePending);
+
+function renderPendingList(items){
+  const listEl = document.getElementById('pending-list');
+  document.getElementById('pending-count').textContent = '共 ' + items.length + ' 筆';
+  if (!items.length){ listEl.textContent = '目前沒有待確認項目 🎉'; return; }
+  listEl.innerHTML = items.map(it => `
+    <div class="pend-item" data-row="${it.row}">
+      <div class="pend-ts">${String(it.ts || '').slice(0, 16)}</div>
+      <a class="pend-link" href="${it.url}" target="_blank" rel="noopener">▶️ 看原始貼文</a>
+      <textarea class="pend-memo" placeholder="店名／地址，寫好會自動存檔">${it.supplement || ''}</textarea>
+      <div class="pend-sync"></div>
+    </div>
+  `).join('');
+  listEl.querySelectorAll('.pend-item').forEach(el => {
+    const row = el.dataset.row;
+    const ta = el.querySelector('.pend-memo');
+    const sEl = el.querySelector('.pend-sync');
+    let timer = null;
+    const flush = async () => {
+      sEl.textContent = '同步中…';
+      try {
+        const body = new URLSearchParams({ action:'pending', op:'save', key:PENDING_ENDPOINT.key, row, note:ta.value });
+        if (SYNC && SYNC.who) body.set('who', SYNC.who);
+        const res = await fetch(PENDING_ENDPOINT.url, { method:'POST', body });
+        sEl.textContent = (await res.text()).trim() === 'ok' ? '✓ 已存檔' : '⚠️ 未存檔，請再試一次';
+      } catch (err) { sEl.textContent = '⚠️ 未存檔，請再試一次'; }
+    };
+    ta.addEventListener('input', () => { if (timer) clearTimeout(timer); sEl.textContent = '…'; timer = setTimeout(flush, 1000); });
+    ta.addEventListener('blur', () => { if (timer){ clearTimeout(timer); flush(); } });
   });
 }
 
